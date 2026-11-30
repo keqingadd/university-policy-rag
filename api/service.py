@@ -38,7 +38,12 @@ class RagService:
         with self._lock:
             pipeline = self._pipelines.get(key)
             if pipeline is None:
-                pipeline = RagPipeline(self.index, top_k=top_k, mode=mode)
+                pipeline = RagPipeline(
+                    self.index,
+                    top_k=top_k,
+                    mode=mode,
+                    min_bm25=self.settings.min_bm25,
+                )
                 self._pipelines[key] = pipeline
             return pipeline
 

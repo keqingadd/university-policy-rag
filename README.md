@@ -74,7 +74,7 @@ rag-kb-demo/
 │  └─ clean_docs.py           # 去掉网页导航噪音
 ├─ data/
 │  ├─ docs/                   # 6 份政策原文
-│  ├─ eval/                   # 关键词 10 题 + 口语化 6 题，标注 gold_doc
+│  ├─ eval/                   # 关键词 10 题 + 口语化 6 题 + 答案级 30 题
 │  └─ index/                  # 构建产物（已 gitignore）
 ├─ api/                       # FastAPI 接口层
 │  ├─ main.py                 # 应用装配、中间件、异常处理器、路由
@@ -102,7 +102,7 @@ rag-kb-demo/
 ├─ scripts/bench.py           # 无依赖压测脚本（QPS / P95）
 ├─ Dockerfile                 # 多阶段构建、非 root、HEALTHCHECK
 ├─ docker-compose.yml
-└─ docs/                      # API / Agent 文档、测试用例清单、压测报告、演示脚本、答辩问答
+└─ docs/                      # API / Agent 文档、测试用例清单、压测报告、答案质量评测、演示脚本、答辩问答
 ```
 
 ## 5. 快速开始
@@ -298,6 +298,53 @@ curl -s -X POST http://127.0.0.1:8000/agent/chat \
 
 复现：`python scripts/evaluate.py --mode hybrid` 与 `--questions data/eval/paraphrase.jsonl`。
 
+### 8.1 检索参数敏感性（RRF k / top_k / mode）
+
+用 `scripts/sweep_params.py` 扫了融合参数与返回条数，10 条标注题、命中按 `gold_doc` 判定：
+
+| mode | RRF k | Hit@1 | Hit@3 | MRR | 检索 ms |
+|---|---|---|---|---|---|
+| hybrid | 10 | 90.0% | 100% | 0.933 | 0.39 |
+| hybrid | 30 | 90.0% | 100% | 0.933 | 0.37 |
+| **hybrid** | **60（默认）** | **90.0%** | **100%** | **0.933** | **0.40** |
+| hybrid | 100 | 90.0% | 100% | 0.933 | 0.33 |
+| hybrid | 200 | 90.0% | 100% | 0.933 | 0.34 |
+| bm25 | — | 90.0% | 100% | **0.950** | 0.27 |
+| vector | — | 90.0% | 100% | 0.933 | 0.37 |
+
+| top_k | 命中率 | MRR | 检索 ms |
+|---|---|---|---|
+| 1 | 90.0% | 0.900 | 0.37 |
+| 3 | 100% | 0.933 | 0.48 |
+| 5（默认） | 100% | 0.933 | 0.40 |
+| 8 | 100% | 0.933 | 0.34 |
+| 10 | 100% | 0.933 | 0.34 |
+
+结论（都是实测，不是推测）：
+- **RRF k 从 10 到 200，Hit@1 和 MRR 一位不动**。原因是两路各自 top-30 高度重合，融合权重怎么调都排不出差别；所以默认 60 只是沿用惯例，不是调出来的最优值。
+- **top_k 从 1 提到 3 就有收益（MRR 0.900→0.933），再往上完全饱和**；检索延迟 0.3~0.5 ms，与 top_k 无关。默认 5 是给下游重排留余量，代价可忽略。
+- 单路 BM25 的 MRR 略高于混合（0.950 vs 0.933）——小样本上的一题之差，不构成"去掉向量"的理由：口语化问法上向量单路 Hit@1 只有 50%，混合是靠 BM25 兜住的（见第 8 节主表）。
+
+复现：`python scripts/sweep_params.py` → `reports/param_sweep.md`。
+
+### 8.2 答案质量（30 条标注，检索对 ≠ 答得对）
+
+检索命中率只能证明"资料找到了"。另建 30 条答案级评测：27 条可答（标注出处文档 + 答案关键词）+ 3 条库外问题（期望拒答）。
+
+| 指标 | 数值 | 含义 |
+|---|---|---|
+| doc_hit | **100.00%** | 出处文档进入上下文 |
+| evidence_hit | **88.89%** | 出处文档的摘录里含答案关键词 |
+| answer_hit | **88.89%** | 最终答案含答案关键词 |
+| support_rate | **100.00%** | 答对的样本全部有出处支撑 |
+| refuse_ok | **0.00%** | 库外问题正确拒答的比例 |
+
+三条未命中都是**抽取式降级**（未配 LLM Key）把同文档相邻句子当成答案：如"国家奖学金名额"应得"12 万名"，实际摘到《评审办法》的申请条件段；"证书遗失怎么办"的答案句被切片边界截断在"出具相应的证明书"。
+
+**低置信拒答实验（做了，但默认关闭）：** 给 `RagPipeline` 加了 `min_bm25` 阈值。取 20 时库外 3 条全部拒答，但同一语料另外 11 条正常问题被误拒 2 条（"转专业需要什么条件"BM25 18.4、"休学最长时间"9.3）——BM25 绝对分随问句长度变化，短问句天然低分。也试过 IDF 覆盖度，方向相反（"食堂几点开门"覆盖度 1.00）。所以默认 `min_bm25=0`（关闭），只留 `RAG_MIN_BM25` 作实验开关；正解是大模型判定或 cross-encoder 分数，已进路线图。
+
+复现：`python scripts/eval_answer.py --top-k 3` → `reports/answer_eval.md`；细节见 `docs/答案质量评测.md`。
+
 ## 9. 设计决策（答辩时会被问）
 
 1. **为什么切片 500 字、重叠 80？** 规章/办法的"条"通常 100-400 字，500 字能装下完整条款；重叠 80 字防止答案跨块被截断。
@@ -313,18 +360,19 @@ curl -s -X POST http://127.0.0.1:8000/agent/chat \
 > - 抓取并清洗 6 份公开政策文件（教育部规章、安徽省认定办法、资助政策等），自建 16 题标注评测集。
 > - 关键词问法 Hit@1 90%/MRR 0.93、Hit@3 100%；查询改写使口语化问法 Hit@1 从 66.7% 提升到 100%、MRR 0.71→1.00（6 题小样本，存在过拟合可能）。
 > - 工程化：索引持久化、CLI + Streamlit 双入口、9 个单元测试、无 API Key 自动降级抽取式回答。
+> - 自建 30 条答案级评测（出处命中 100%、答案命中 88.9%、有出处支撑 100%），并做了检索参数扫描：RRF k 10→200 指标不变、top_k 3 以上饱和，用数据说明默认值不是拍脑袋。
 > - 服务化：FastAPI 接口层（统一错误码 + request-id）、40 条 pytest 数据驱动接口测试、多阶段 Dockerfile（343 MB、非 root）、GitHub Actions 三 job、压测实测 157 QPS / P95 69 ms。
 > - Agent 层：3 个工具（政策检索 / 校历 / 网页抓取）+ 可解释规则规划器 + 多轮会话记忆；20 条标注集上工具选择准确率 20/20，接口端到端 P95 17.5 ms（自建小样本，不代表泛化）。
 
 English bullet：
 
-> Built a retrieval-augmented QA assistant over public university policies: heading-aware chunking, hybrid BM25 + vector retrieval with RRF, query rewriting (colloquial → policy terminology), and citation-grounded LLM generation. Created a 16-question labeled eval set; query rewriting lifted Hit@1 on colloquial queries from 66.7% to 100% (MRR 0.71→1.00). Shipped a FastAPI service (40 pytest cases, multi-stage Docker, GitHub Actions CI, 157 QPS at P95 69 ms) and a tool-calling agent layer (policy search / calendar / web fetch, session memory, 20/20 tool-selection accuracy on a self-built set).
+> Built a retrieval-augmented QA assistant over public university policies: heading-aware chunking, hybrid BM25 + vector retrieval with RRF, query rewriting (colloquial → policy terminology), and citation-grounded LLM generation. Created a 16-question labeled eval set; query rewriting lifted Hit@1 on colloquial queries from 66.7% to 100% (MRR 0.71→1.00). Built a 30-case answer-level eval (100% doc hit, 88.9% answer hit, 100% evidence support) and a retrieval parameter sweep. Shipped a FastAPI service (40 pytest cases, multi-stage Docker, GitHub Actions CI, 157 QPS at P95 69 ms) and a tool-calling agent layer (policy search / calendar / web fetch, session memory, 20/20 tool-selection accuracy on a self-built set).
 
 ### 三行版（一页简历放 3 个项目时用）
 
 > **高校政策问答服务（RAG + FastAPI + Agent）**｜个人项目｜2026.11
 > - 标题感知切片 + BM25/向量混合检索（RRF）+ 查询改写 + 带引用生成；自建 16 题评测，口语问法 Hit@1 66.7%→100%。
-> - FastAPI 服务化：统一错误码 + 40 条 pytest 数据驱动接口测试 + 多阶段 Docker（343 MB、非 root）+ GitHub Actions 三 job；压测 157 QPS / P95 69 ms。
+> - 30 条答案级评测（出处 100%、答案命中 88.9%）+ 检索参数扫描（RRF k 10→200 指标不变）；FastAPI 统一错误码 + 40 条接口测试 + Docker 343 MB + CI 三 job，压测 157 QPS / P95 69 ms。
 > - Agent 层：政策检索 / 校历 / 网页抓取三工具 + 规则规划器 + 会话记忆，20 条标注集工具选择 20/20；全量 90 条测试。
 
 ## 11. 演示与答辩材料
@@ -334,7 +382,7 @@ English bullet：
 
 ## 12. 改进路线图
 
-- [ ] Cross-encoder rerank（bge-reranker）提升 Top-3 精度
+- [ ] Cross-encoder rerank（bge-reranker）提升 Top-3 精度；同时用它的相关性分数做低置信拒答（BM25 阈值实测误拒 2/11，已放弃）
 - [ ] 用大模型做查询改写，与同义词表做 A/B
 - [ ] 引用校验：答案中的 [n] 必须能在上下文找到
 - [ ] 文档版本管理 + 政策更新时间提示
@@ -342,6 +390,7 @@ English bullet：
 - [x] HTTP 接口层 + YAML 数据驱动接口测试 + CI
 - [x] 压测基线（bench.py / locust）
 - [x] Agent 工具调用（3 个工具 + 多轮记忆 + 20 条评测集）
+- [ ] 答案级评测扩到 100 条并覆盖多跳问题（当前 30 条、单跳）
 - [ ] 缓存与流式输出
 - [ ] 用真实问法日志扩充工具选择评测集（当前 20 条与关键词表同源）
 - [ ] 大模型规划路径实测（配置 LLM_API_KEY 后先跑这 20 条）

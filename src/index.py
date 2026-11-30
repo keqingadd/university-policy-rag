@@ -119,8 +119,13 @@ class RagIndex:
         mode: str = "hybrid",
         embedder: Embedder | None = None,
         candidates: int = 30,
+        rrf_k: int = 60,
     ) -> list[dict]:
-        """返回 [{chunk, score, bm25, vector, rank}]；mode ∈ hybrid | bm25 | vector。"""
+        """返回 [{chunk, score, bm25, vector, rank}]；mode ∈ hybrid | bm25 | vector。
+
+        rrf_k 是 RRF 融合的平滑常数：越小越放大单路排名靠前的候选，
+        越大越接近两路排名的均匀平均。默认 60，可在评测里扫描选择。
+        """
         if not self.chunks:
             return []
         n = len(self.chunks)
@@ -138,7 +143,7 @@ class RagIndex:
         elif mode == "vector":
             order = [(i, float(vec[i]) if vec is not None else 0.0) for i in vec_order]
         else:
-            order = _rrf([bm_order, vec_order])
+            order = _rrf([bm_order, vec_order], k=rrf_k)
         results = []
         for rank, (idx, score) in enumerate(order[:top_k]):
             results.append(

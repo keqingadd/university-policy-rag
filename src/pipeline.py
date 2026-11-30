@@ -88,18 +88,51 @@ def extractive_answer(question: str, hits: list[dict], limit: int = 3) -> str:
 
 
 class RagPipeline:
-    def __init__(self, index: RagIndex, top_k: int = 5, mode: str = "hybrid") -> None:
+    def __init__(
+        self,
+        index: RagIndex,
+        top_k: int = 5,
+        mode: str = "hybrid",
+        rrf_k: int = 60,
+        min_bm25: float = 0.0,
+    ) -> None:
         self.index = index
         self.top_k = top_k
         self.mode = mode
+        self.rrf_k = rrf_k
+        # 低置信拒答阈值（默认 0 = 关闭）：候选里最高 BM25 分低于它就判定
+        # 「知识库没有相关条款」，直接返回拒答文案而不给摘录。
+        # 实测（见 reports/answer_eval*）：取 20 时 30 条评测里 3 条库外问题全部拒答，
+        # 但同一语料上另外 11 条正常问题里有 2 条被误拒（转专业 18.4、休学最长 9.3），
+        # 所以默认关闭，只在明确知道问题分布时通过环境变量 RAG_MIN_BM25 打开。
+        self.min_bm25 = min_bm25
         self.embedder = load_embedder()
 
     def ask(self, question: str) -> dict:
         started = time.perf_counter()
         # 多召回一些候选，再做句级重排，避免精确答案因排序靠后而被丢掉
         candidates = self.index.search(
-            question, top_k=max(self.top_k * 3, 15), mode=self.mode, embedder=self.embedder
+            question,
+            top_k=max(self.top_k * 3, 15),
+            mode=self.mode,
+            embedder=self.embedder,
+            rrf_k=self.rrf_k,
         )
+        best_bm25 = max((c["bm25"] for c in candidates), default=0.0)
+        if candidates and best_bm25 < self.min_bm25:
+            return {
+                "question": question,
+                "answer": (
+                    f"根据现有资料无法确定：知识库中没有与该问题直接相关的政策条款"
+                    f"（最高相关度 {best_bm25:.1f}，低于拒答阈值 {self.min_bm25:.1f}）。"
+                    "可以补充相关文件，或换个更具体的问法。"
+                ),
+                "contexts": [],
+                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                "used_llm": False,
+                "mode": self.mode,
+                "top_k": self.top_k,
+            }
         hits = rerank_by_sentence(candidates, question, self.top_k, self.index.bm25.idf)
         contexts = [
             {

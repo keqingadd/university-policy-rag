@@ -20,6 +20,17 @@ def _int_env(name: str, default: int, low: int, high: int) -> int:
     return max(low, min(high, value))
 
 
+def _float_env(name: str, default: float, low: float, high: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return max(low, min(high, value))
+
+
 def _mode_env(name: str, default: str) -> str:
     raw = os.environ.get(name, "").strip().lower()
     return raw if raw in MODES else default
@@ -34,6 +45,7 @@ class Settings:
     version: str = VERSION
     calendar_path: Path = Path("data/calendar/semester.json")
     agent_max_steps: int = 2
+    min_bm25: float = 0.0
 
 
 def load_settings() -> Settings:
@@ -45,4 +57,5 @@ def load_settings() -> Settings:
         max_question_chars=_int_env("RAG_MAX_QUESTION_CHARS", 2000, 1, 20000),
         calendar_path=Path(os.environ.get("AGENT_CALENDAR", "data/calendar/semester.json")),
         agent_max_steps=_int_env("AGENT_MAX_STEPS", 2, 1, 3),
+        min_bm25=_float_env("RAG_MIN_BM25", 0.0, 0.0, 1000.0),
     )
