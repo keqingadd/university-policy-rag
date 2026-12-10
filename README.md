@@ -4,6 +4,8 @@
 
 ![python](https://img.shields.io/badge/Python-3.10%2B-blue) ![deps](https://img.shields.io/badge/核心依赖-numpy-green) ![tests](https://img.shields.io/badge/tests-90%20passed-brightgreen) ![api](https://img.shields.io/badge/HTTP-FastAPI-009688) ![agent](https://img.shields.io/badge/Agent-3%20tools%20%2F%2090%E6%9D%A1%E7%94%A8%E4%BE%8B-7b61ff) ![bench](https://img.shields.io/badge/QPS-157%20%40%20P95%2069ms-orange)
 
+> **最近更新（2026-12-10）**：新增**对外测评界面** `app_public.py`（无侧栏、流式作答、逐句引用、`?q=` 直达）；新增**相关性门控**（资料里没有具体条款时明确拒答并给引导，不硬凑依据）；生成延迟从 6.7–20.3 s 压到 **1.0–2.6 s**（首 token 154–220 ms），6 个常见问题启动预计算后「即时」返回。实测数据与设计细节见 [docs/性能优化与门控记录.md](docs/性能优化与门控记录.md)。
+
 ---
 
 ## 1. 解决什么问题
@@ -57,7 +59,9 @@ flowchart LR
 
 ```text
 rag-kb-demo/
-├─ app.py                     # Streamlit 演示界面
+├─ app.py                     # Streamlit 内部调试界面（侧栏可调 top_k / 模式，含调试 JSON）
+├─ app_public.py              # 对外测评界面（无侧栏、流式回答、逐句引用、?q= 直达）
+├─ .streamlit/config.toml     # Streamlit 主题与「隐藏部署按钮」配置
 ├─ src/
 │  ├─ text.py                 # 中英混合分词、标题感知切片
 │  ├─ embedder.py             # 哈希向量（零依赖）/ API embedding
@@ -102,7 +106,7 @@ rag-kb-demo/
 ├─ scripts/bench.py           # 无依赖压测脚本（QPS / P95）
 ├─ Dockerfile                 # 多阶段构建、非 root、HEALTHCHECK
 ├─ docker-compose.yml
-└─ docs/                      # API / Agent 文档、测试用例清单、压测报告、答案质量评测、演示脚本、答辩问答
+└─ docs/                      # API / Agent 文档、测试用例清单、压测报告、答案质量评测、性能优化与门控记录、演示脚本、答辩问答
 ```
 
 ## 5. 快速开始
@@ -114,7 +118,9 @@ python -m pip install -r requirements.txt
 python scripts/build_index.py
 python scripts/ask.py "家庭经济困难学生认定多久评一次？"
 python scripts/evaluate.py --mode hybrid
-python -m pip install streamlit && streamlit run app.py
+python -m pip install streamlit
+streamlit run app_public.py     # 对外测评界面（演示用这个）
+streamlit run app.py            # 内部调试界面（可调 top_k / 检索模式）
 ```
 
 接大模型（可选）：设置 `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`（见 `.env.example`）。
@@ -175,6 +181,8 @@ python -m pytest tests -q --html=reports/api.html --self-contained-html
 
 用例清单见 [docs/测试用例清单.md](docs/测试用例清单.md)。
 
+> 本机（无 Docker）跑 `tests/test_pipeline.py` + `tests/agent` 共 **47 passed**；`tests/api` 的 43 条需要容器内安装 `requirements-api.txt`，由 CI 的容器冒烟 job 覆盖。
+
 ### 6.4 CI
 
 `.github/workflows/ci.yml` 三个 job：单元测试 → 起服务跑接口测试并上传 pytest-html → 构建镜像并做容器冒烟。push / PR 自动触发。
@@ -203,6 +211,19 @@ locust -f loadtest/locustfile.py --host http://127.0.0.1:8000 --headless -u 20 -
 | 32 | 1000 | 195.1 | 162.9 ms | 173.5 ms | 181.1 ms | 4.5 ms | 0% |
 
 容器比裸 uvicorn 多一层端口映射与 Docker 网络转发，端到端 P95 从 68.9 ms 升到 81.9 ms，吞吐仍在同一量级。
+
+### 6.6 对外测评界面与延迟优化
+
+给评委 / 面试官看的版本单独拆成 `app_public.py`（8502），与内部调试版 `app.py`（8501）分开：**没有侧栏、没有 top_k 滑块、没有调试 JSON、没有「部署」按钮**。
+
+- **首屏**：品牌条 + 主标题「把政策原文，问成一句人话」+ 覆盖范围 + 3 个能力标签 + 6 张常见问题卡（点一下直接问，提问后卡片区收起）。
+- **对话**：用户消息右对齐气泡；回答结论带上标引用编号；答案下方只留一行「1.3 秒 · 依据 5 条」，**不对外暴露检索 / 生成的分项毫秒**。
+- **依据**：「查看依据（5 条）」展开后是 5 张卡片（文件名去编号、第 N 段、3 行截断原文），再点收起。早期用 HTML `<details>` 实测点击不展开，已改成原生按钮。
+- **直达链接**：`http://127.0.0.1:8502/?q=问题` 可复现任意一问，方便分享与截图取证。
+- **相关性门控**：资料里没有能直接回答的具体条款时，不再硬凑 5 条低分依据，而是明确说明「不在覆盖范围内」并给出可答方向（模型二分类，约 196 ms；词法阈值实测分不开，见记录文档）。
+- **延迟**：生成 6.7–20.3 s → **1.0–2.6 s**，首 token **154–220 ms**，检索本身 5–12 ms（从来不是瓶颈）；常见问题启动时预计算，点击「即时」返回，UI 端同问二次提问实测 **17 ms**。
+
+完整实测（改造前后对照、根因、门控三档判定、分档作答、热问预计算、代码规模）见 [docs/性能优化与门控记录.md](docs/性能优化与门控记录.md)。
 
 ## 7. Agent：工具调用 / 多轮记忆 / 规划评测
 

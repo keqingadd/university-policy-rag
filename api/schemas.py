@@ -28,6 +28,7 @@ class ContextItem(BaseModel):
     chunk_index: int
     score: float
     snippet: str
+    text: str = ""  # 切片原文，供上层工具取证据
 
 
 class QueryResponse(BaseModel):

@@ -10,7 +10,7 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _LATIN_RE = re.compile(r"[a-zA-Z0-9_+#.]+")
 _SENT_SPLIT = re.compile(r"(?<=[。！？!?；;])")
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*)$")
-_NUMBERED_RE = re.compile(r"^(\d{2})[\s、.．]+(\S.{2,30})$")
+_NUMBERED_RE = re.compile(r"^(\d{2})[\s、.．]?\s*([\u4e00-\u9fa5][^。；！？，、]{1,29})$")
 SUPPORTED_SUFFIX = {".md", ".markdown", ".txt"}
 
 
