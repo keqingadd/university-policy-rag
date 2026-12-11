@@ -56,11 +56,12 @@ def run_point(index: RagIndex, questions: list[dict], embedder, mode: str, rrf_k
     }
 
 
-def render_markdown(points: list[dict]) -> str:
+def render_markdown(points: list[dict], n_chunks: int | None = None) -> str:
+    chunks = f"{n_chunks} 个切片" if n_chunks else "当前索引切片"
     lines = [
         "# 检索参数扫描报告",
         "",
-        "语料：6 份高校学生政策文件（60 个切片）；问题集：data/eval/questions.jsonl（10 条，每条标注 gold_doc）。",
+        f"语料：6 份高校学生政策文件（{chunks}）；问题集：data/eval/questions.jsonl（10 条，每条标注 gold_doc）。",
         "指标是 gold_doc 出现在结果前 k 条的比例；MRR 为正确答案排名倒数的均值。",
         "",
         "## 1. 融合策略与 RRF k（top_k = 5）",
@@ -131,7 +132,7 @@ def main() -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.with_suffix(".json").write_text(json.dumps({"points": points}, ensure_ascii=False, indent=2), encoding="utf-8")
-    out.with_suffix(".md").write_text(render_markdown(points), encoding="utf-8")
+    out.with_suffix(".md").write_text(render_markdown(points, len(index.chunks)), encoding="utf-8")
     print("written: %s / %s" % (out.with_suffix(".json"), out.with_suffix(".md")))
     return 0
 

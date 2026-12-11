@@ -4,7 +4,9 @@
 
 ![python](https://img.shields.io/badge/Python-3.10%2B-blue) ![deps](https://img.shields.io/badge/核心依赖-numpy-green) ![tests](https://img.shields.io/badge/tests-90%20passed-brightgreen) ![api](https://img.shields.io/badge/HTTP-FastAPI-009688) ![agent](https://img.shields.io/badge/Agent-3%20tools%20%2F%2090%E6%9D%A1%E7%94%A8%E4%BE%8B-7b61ff) ![bench](https://img.shields.io/badge/QPS-157%20%40%20P95%2069ms-orange)
 
-> **最近更新（2026-12-10）**：新增**对外测评界面** `app_public.py`（无侧栏、流式作答、逐句引用、`?q=` 直达）；新增**相关性门控**（资料里没有具体条款时明确拒答并给引导，不硬凑依据）；生成延迟从 6.7–20.3 s 压到 **1.0–2.6 s**（首 token 154–220 ms），6 个常见问题启动预计算后「即时」返回。实测数据与设计细节见 [docs/性能优化与门控记录.md](docs/性能优化与门控记录.md)。
+> **最近更新（2026-12-11）**：新增 **LangChain A/B 对照**（`src/langchain_rag.py` + `scripts/langchain_ab.py`）——同一语料同一批题下两版检索指标完全一致（16 题 Hit@1 93.8%、MRR 0.9531），但 LangChain 版单题检索慢 6 倍（0.39 → 2.53 ms）、启动多 74 ms，所以生产路径继续只用 numpy，结论与复现见 [docs/langchain_ab.md](docs/langchain_ab.md)。
+>
+> 前次（2026-12-10）：新增**对外测评界面** `app_public.py`（无侧栏、流式作答、逐句引用、`?q=` 直达）；新增**相关性门控**（资料里没有具体条款时明确拒答并给引导，不硬凑依据）；生成延迟从 6.7–20.3 s 压到 **1.0–2.6 s**（首 token 154–220 ms），6 个常见问题启动预计算后「即时」返回。实测数据与设计细节见 [docs/性能优化与门控记录.md](docs/性能优化与门控记录.md)。
 
 ---
 
@@ -69,12 +71,15 @@ rag-kb-demo/
 │  ├─ query.py                # 查询改写（口语 → 政策术语同义词表）
 │  ├─ llm.py                  # OpenAI 兼容对话接口（urllib，零依赖）
 │  ├─ pipeline.py             # RAG 主流程（检索→上下文→生成/降级）
-│  └─ evaluate.py             # Hit@k / MRR 评测
+│  ├─ evaluate.py             # Hit@k / MRR 评测
+│  └─ langchain_rag.py        # LangChain 对照实现（仅 A/B，不参与生产）
 ├─ scripts/
 │  ├─ build_index.py
 │  ├─ ask.py
 │  ├─ evaluate.py
 │  ├─ fetch_policy.py         # 抓取公开政策网页 → Markdown（复现语料）
+│  ├─ langchain_ab.py         # 手写 vs LangChain 的 A/B 脚本
+│  ├─ requirements-ab.txt     # 仅 A/B 用的额外依赖
 │  └─ clean_docs.py           # 去掉网页导航噪音
 ├─ data/
 │  ├─ docs/                   # 6 份政策原文
@@ -106,7 +111,7 @@ rag-kb-demo/
 ├─ scripts/bench.py           # 无依赖压测脚本（QPS / P95）
 ├─ Dockerfile                 # 多阶段构建、非 root、HEALTHCHECK
 ├─ docker-compose.yml
-└─ docs/                      # API / Agent 文档、测试用例清单、压测报告、答案质量评测、性能优化与门控记录、演示脚本、答辩问答
+└─ docs/                      # API / Agent 文档、测试用例清单、压测报告、答案质量评测、性能优化与门控记录、演示脚本、答辩问答、LangChain A/B 对照
 ```
 
 ## 5. 快速开始
@@ -296,55 +301,60 @@ curl -s -X POST http://127.0.0.1:8000/agent/chat \
 
 评测方法：10 题关键词问法 + 6 题口语化问法，每题标注 `gold_doc`（正确来源文档），统计检索结果中 gold 文档的名次，计算 Hit@k 与 MRR。
 
+> 下表是 **64 切片（当前索引）** 在 2026-12-11 的重测值。早前 59 切片版本的数字保留在 `reports/` 与 git 历史里，差异原因见 [docs/langchain_ab.md](docs/langchain_ab.md) 第 5 节。
+
 | 问法 | 检索模式 | Hit@1 | Hit@3 | Hit@5 | MRR |
 |---|---|---|---|---|---|
 | 关键词（10 题） | BM25 | 90.0% | 100% | 100% | 0.950 |
-| 关键词（10 题） | 向量 | 90.0% | 90.0% | 100% | 0.925 |
-| 关键词（10 题） | **混合（默认）** | **90.0%** | 100% | 100% | **0.933** |
-| 口语化（6 题） | BM25 | 83.3% | 100% | 100% | 0.889 |
-| 口语化（6 题） | 向量 | 50.0% | 100% | 100% | 0.750 |
+| 关键词（10 题） | 向量 | 80.0% | 100% | 100% | 0.883 |
+| 关键词（10 题） | **混合（默认）** | **90.0%** | 90.0% | 100% | **0.925** |
+| 口语化（6 题） | BM25 | 100% | 100% | 100% | 1.000 |
+| 口语化（6 题） | 向量 | 83.3% | 100% | 100% | 0.917 |
 | 口语化（6 题） | **混合（默认）** | **100%** | 100% | 100% | **1.000** |
+| 合计（16 题） | **混合（默认）** | **93.8%** | 93.8% | 100% | **0.9531** |
 
-**消融：查询改写的作用**（同一套口语化题目，混合检索）：
+**消融：查询改写的作用**（口语化 6 题，混合检索，2026-12-11 复测）：
 
 | 版本 | Hit@1 | Hit@5 | MRR |
 |---|---|---|---|
-| 无查询改写 | 66.7% | 83.3% | 0.708 |
+| 无查询改写 | 100% | 100% | 1.000 |
 | **加查询改写** | **100%** | **100%** | **1.000** |
+
+说明：59 切片时代这组曾是 66.7% → 100%；切片修复后 BM25 单路已能稳定命中这 6 题，改写不再带来可测增益。保留它是因为改写后的 token 同时参与相关性门控与引用定位（口语→公文术语的同义词表是产品能力），不是靠它刷分——这也是一处主动修正的旧口径。
 
 结论：
 - 关键词问法本身已很强（BM25 Hit@1 90%），说明政策文本里精确字段多；
-- 口语化问法上，单路向量掉到 50% Hit@1，混合检索靠 BM25 兜住；
-- 真正的短板是"用词差异"，**查询改写把口语化 Hit@1 从 66.7% 提到 100%**，这是本项目的核心改进。
+- 口语化问法上，向量单路 Hit@1 83.3%，低于 BM25 与混合（均 100%）；
+- 混合检索的价值在「精确字段 + 语义」两种问法都不掉队：关键词 90%、口语 100%、合计 16 题 Hit@1 93.8%、Hit@5 100%。
 
 复现：`python scripts/evaluate.py --mode hybrid` 与 `--questions data/eval/paraphrase.jsonl`。
 
 ### 8.1 检索参数敏感性（RRF k / top_k / mode）
 
-用 `scripts/sweep_params.py` 扫了融合参数与返回条数，10 条标注题、命中按 `gold_doc` 判定：
+用 `scripts/sweep_params.py` 扫了融合参数与返回条数，10 条标注题、命中按 `gold_doc` 判定（64 切片，2026-12-11 重跑）：
 
 | mode | RRF k | Hit@1 | Hit@3 | MRR | 检索 ms |
 |---|---|---|---|---|---|
-| hybrid | 10 | 90.0% | 100% | 0.933 | 0.39 |
-| hybrid | 30 | 90.0% | 100% | 0.933 | 0.37 |
-| **hybrid** | **60（默认）** | **90.0%** | **100%** | **0.933** | **0.40** |
-| hybrid | 100 | 90.0% | 100% | 0.933 | 0.33 |
-| hybrid | 200 | 90.0% | 100% | 0.933 | 0.34 |
-| bm25 | — | 90.0% | 100% | **0.950** | 0.27 |
-| vector | — | 90.0% | 100% | 0.933 | 0.37 |
+| hybrid | 10 | 90.0% | 90.0% | 0.925 | 0.98 |
+| hybrid | 30 | 90.0% | 90.0% | 0.925 | 0.51 |
+| **hybrid** | **60（默认）** | **90.0%** | **90.0%** | **0.925** | **0.53** |
+| hybrid | 100 | 90.0% | 90.0% | 0.925 | 0.47 |
+| hybrid | 200 | 90.0% | 90.0% | 0.925 | 0.48 |
+| bm25 | — | 90.0% | 100% | **0.950** | 0.28 |
+| vector | — | 80.0% | 100% | 0.883 | 0.46 |
 
 | top_k | 命中率 | MRR | 检索 ms |
 |---|---|---|---|
-| 1 | 90.0% | 0.900 | 0.37 |
-| 3 | 100% | 0.933 | 0.48 |
-| 5（默认） | 100% | 0.933 | 0.40 |
-| 8 | 100% | 0.933 | 0.34 |
-| 10 | 100% | 0.933 | 0.34 |
+| 1 | 90.0% | 0.900 | 0.45 |
+| 3 | 90.0% | 0.900 | 0.47 |
+| 5（默认） | 100% | 0.925 | 0.53 |
+| 8 | 100% | 0.925 | 0.50 |
+| 10 | 100% | 0.925 | 0.49 |
 
 结论（都是实测，不是推测）：
 - **RRF k 从 10 到 200，Hit@1 和 MRR 一位不动**。原因是两路各自 top-30 高度重合，融合权重怎么调都排不出差别；所以默认 60 只是沿用惯例，不是调出来的最优值。
-- **top_k 从 1 提到 3 就有收益（MRR 0.900→0.933），再往上完全饱和**；检索延迟 0.3~0.5 ms，与 top_k 无关。默认 5 是给下游重排留余量，代价可忽略。
-- 单路 BM25 的 MRR 略高于混合（0.950 vs 0.933）——小样本上的一题之差，不构成"去掉向量"的理由：口语化问法上向量单路 Hit@1 只有 50%，混合是靠 BM25 兜住的（见第 8 节主表）。
+- **top_k 从 1 提到 5 才有收益（命中率 90%→100%），再往上饱和**；检索延迟 0.3~0.5 ms，与 top_k 基本无关。默认 5 是给下游重排留余量。
+- 单路 BM25 的 MRR 略高于混合（0.950 vs 0.925）——小样本上的一题之差，不构成"去掉向量"的理由：关键词问法上向量单路 Hit@1 80%，混合靠两路互补保住 90%；口语题上两路都到 100%。
 
 复现：`python scripts/sweep_params.py` → `reports/param_sweep.md`。
 
@@ -366,6 +376,19 @@ curl -s -X POST http://127.0.0.1:8000/agent/chat \
 
 复现：`python scripts/eval_answer.py --top-k 3` → `reports/answer_eval.md`；细节见 `docs/答案质量评测.md`。
 
+### 8.3 与 LangChain 的 A/B（为什么没用框架）
+
+把同一套切片、同一个哈希向量、同一批 16 道题用 LangChain 重拼一遍（`src/langchain_rag.py`：`Document` + `InMemoryVectorStore` + `BM25Retriever` + `EnsembleRetriever`，生成侧 `ChatPromptTemplate | ChatOllama | StrOutputParser`），用同一把尺子量：
+
+| 指标 | 手写管线 | LangChain 版 |
+|---|---|---|
+| Hit@1 / Hit@3 / Hit@5 / MRR（16 题） | 93.8% / 93.8% / 100% / 0.9531 | 93.8% / 93.8% / 100% / 0.9531 |
+| 管线构造 | 近 0 ms（懒加载） | 74.2 ms |
+| 单题检索中位数 | **0.39 ms** | 2.53 ms |
+| 生成层端到端（同模型同提示词） | 2.2–2.9 s | 2.2–4.4 s |
+
+结论：**换框架不会让检索变准，只会让检索变慢、把可调参数藏起来**。所以生产路径仍只用 numpy；LangChain 那套只在 `scripts/requirements-ab.txt` 里作为对照实验存在。什么时候该上框架（数据源 10+、团队已有栈、需要 tracing、原型期不在乎可调性）也写进了 [docs/langchain_ab.md](docs/langchain_ab.md)。
+
 ## 9. 设计决策（答辩时会被问）
 
 1. **为什么切片 500 字、重叠 80？** 规章/办法的"条"通常 100-400 字，500 字能装下完整条款；重叠 80 字防止答案跨块被截断。
@@ -373,13 +396,14 @@ curl -s -X POST http://127.0.0.1:8000/agent/chat \
 3. **为什么做查询改写？** 用户说的是口语（"评贫困生""国奖"），原文是公文（"家庭经济困难学生认定""国家奖学金"）。同义词表可维护、可解释、零训练成本，比直接上大模型改写更可控。
 4. **怎么控制幻觉？** 提示词限定"只能依据资料、必须标引用、资料不足就说无法确定"；无 Key 时降级抽取式；后续加引用校验。
 5. **数据会不会过期？** 会。政策是抓取时点的公开文本，所以产品上要支持"文档版本 + 引用溯源 + 更新提示"，这也是下一步。
+6. **为什么不用 LangChain？** 不是印象，是测过：同一语料同一批题，两版检索指标一分不差（16 题 Hit@1 93.8%、MRR 0.9531），但 LangChain 版单题检索 2.53 ms vs 手写 0.39 ms、启动多 74 ms，还把 RRF c、切片、候选数都藏进抽象层。A/B 代码在 `src/langchain_rag.py`，结论与复现见 [docs/langchain_ab.md](docs/langchain_ab.md)。
 
 ## 10. 简历怎么写
 
 > **高校学生政策问答助手（RAG）**（个人项目，2026.11）
 > - 独立实现政策文档问答：标题感知切片 + BM25/向量混合检索（RRF）+ 查询改写（口语→政策术语）+ 大模型带引用生成。
 > - 抓取并清洗 6 份公开政策文件（教育部规章、安徽省认定办法、资助政策等），自建 16 题标注评测集。
-> - 关键词问法 Hit@1 90%/MRR 0.93、Hit@3 100%；查询改写使口语化问法 Hit@1 从 66.7% 提升到 100%、MRR 0.71→1.00（6 题小样本，存在过拟合可能）。
+> - 16 题检索评测 Hit@1 93.8%、MRR 0.953、Hit@5 100%（关键词 10 题 90%，口语 6 题 100%）；查询改写把口语映射到公文术语，与拒答门控共用同一套 token。
 > - 工程化：索引持久化、CLI + Streamlit 双入口、9 个单元测试、无 API Key 自动降级抽取式回答。
 > - 自建 30 条答案级评测（出处命中 100%、答案命中 88.9%、有出处支撑 100%），并做了检索参数扫描：RRF k 10→200 指标不变、top_k 3 以上饱和，用数据说明默认值不是拍脑袋。
 > - 服务化：FastAPI 接口层（统一错误码 + request-id）、40 条 pytest 数据驱动接口测试、多阶段 Dockerfile（343 MB、非 root）、GitHub Actions 三 job、压测实测 157 QPS / P95 69 ms。
@@ -387,12 +411,12 @@ curl -s -X POST http://127.0.0.1:8000/agent/chat \
 
 English bullet：
 
-> Built a retrieval-augmented QA assistant over public university policies: heading-aware chunking, hybrid BM25 + vector retrieval with RRF, query rewriting (colloquial → policy terminology), and citation-grounded LLM generation. Created a 16-question labeled eval set; query rewriting lifted Hit@1 on colloquial queries from 66.7% to 100% (MRR 0.71→1.00). Built a 30-case answer-level eval (100% doc hit, 88.9% answer hit, 100% evidence support) and a retrieval parameter sweep. Shipped a FastAPI service (40 pytest cases, multi-stage Docker, GitHub Actions CI, 157 QPS at P95 69 ms) and a tool-calling agent layer (policy search / calendar / web fetch, session memory, 20/20 tool-selection accuracy on a self-built set).
+> Built a retrieval-augmented QA assistant over public university policies: heading-aware chunking, hybrid BM25 + vector retrieval with RRF, query rewriting (colloquial → policy terminology), and citation-grounded LLM generation. Created a 16-question labeled eval set (Hit@1 93.8%, MRR 0.953, Hit@5 100%); a hand-written vs LangChain A/B gave identical retrieval metrics at 6.5x lower retrieval latency (0.39 ms vs 2.53 ms). Built a 30-case answer-level eval (100% doc hit, 88.9% answer hit, 100% evidence support) and a retrieval parameter sweep. Shipped a FastAPI service (40 pytest cases, multi-stage Docker, GitHub Actions CI, 157 QPS at P95 69 ms) and a tool-calling agent layer (policy search / calendar / web fetch, session memory, 20/20 tool-selection accuracy on a self-built set).
 
 ### 三行版（一页简历放 3 个项目时用）
 
 > **高校政策问答服务（RAG + FastAPI + Agent）**｜个人项目｜2026.11
-> - 标题感知切片 + BM25/向量混合检索（RRF）+ 查询改写 + 带引用生成；自建 16 题评测，口语问法 Hit@1 66.7%→100%。
+> - 标题感知切片 + BM25/向量混合检索（RRF）+ 查询改写 + 带引用生成；自建 16 题评测 Hit@1 93.8%、Hit@5 100%；手写 vs LangChain A/B 指标一致、检索 0.39 vs 2.53 ms。
 > - 30 条答案级评测（出处 100%、答案命中 88.9%）+ 检索参数扫描（RRF k 10→200 指标不变）；FastAPI 统一错误码 + 40 条接口测试 + Docker 343 MB + CI 三 job，压测 157 QPS / P95 69 ms。
 > - Agent 层：政策检索 / 校历 / 网页抓取三工具 + 规则规划器 + 会话记忆，20 条标注集工具选择 20/20；全量 90 条测试。
 

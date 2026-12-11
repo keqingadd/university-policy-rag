@@ -1,0 +1,6 @@
+# 仅 A/B 对照脚本需要；生产路径（app.py / app_public.py / api）仍然只依赖 numpy。
+langchain-core>=1.9
+langchain-community>=0.4
+langchain-classic>=1.1
+langchain-ollama>=1.2
+rank_bm25>=0.2.2
